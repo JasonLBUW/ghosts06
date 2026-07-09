@@ -7,6 +7,10 @@ Static GitHub Pages app with two full-screen spectrograms:
 
 There is one visible **Start** button. After playback starts, the button disappears and only the two spectrograms remain.
 
+If audio is playing but the analyzers receive silence or there is no energy in the selected bands, the page shows `No analyser signal in the selected bands.`
+
+During startup, the button area shows which step is running: loading, reading, decoding the WAV, or starting the stream.
+
 ## WAV file
 
 The WAV URL is set near the top of `app.js`:

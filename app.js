@@ -8,6 +8,7 @@ const WAV_TIME_ZOOM = 3;
 const FFT_SIZE = 32768;
 const FRAME_INTERVAL_MS = 33;
 const LOAD_TIMEOUT_MS = 15000;
+const DECODE_TIMEOUT_MS = 30000;
 
 const mixCanvas = document.querySelector("#mixSpectrogram");
 const wavCanvas = document.querySelector("#wavSpectrogram");
@@ -31,6 +32,7 @@ let wavFrequencyData = null;
 let animationId = null;
 let started = false;
 let lastDraw = 0;
+let lowSignalFrames = 0;
 
 resizeCanvases();
 paintIdle();
@@ -45,7 +47,7 @@ startButton.addEventListener("click", () => {
 async function startFromUserGesture() {
   startButton.disabled = true;
   statusEl.hidden = false;
-  statusEl.textContent = "Starting...";
+  setStatus("Starting...");
   try {
     await start();
     startButton.hidden = true;
@@ -54,7 +56,7 @@ async function startFromUserGesture() {
     console.error(error);
     resetAfterFailedStart();
     statusEl.hidden = false;
-    statusEl.textContent = error.message || "Could not start audio.";
+    setStatus(error.message || "Could not start audio.");
     startButton.disabled = false;
   }
 }
@@ -63,14 +65,21 @@ async function start() {
   if (started) return;
   started = true;
 
+  setStatus("Creating audio context...");
   audioContext = await createAudioContext();
   createGraph();
-  await Promise.all([connectStream(), connectWav()]);
+
+  setStatus("Loading WAV...");
+  await connectWav();
+
+  setStatus("Starting stream...");
+  await connectStream();
 
   mixFrequencyData = new Uint8Array(mixAnalyser.frequencyBinCount);
   wavFrequencyData = new Uint8Array(wavAnalyser.frequencyBinCount);
   clearCanvas(mixCtx, mixCanvas);
   clearCanvas(wavCtx, wavCanvas);
+  setStatus("Drawing spectrogram...");
   animationId = requestAnimationFrame(drawFrame);
 }
 
@@ -153,8 +162,8 @@ function createGraph() {
 function createAnalyser() {
   const analyser = audioContext.createAnalyser();
   analyser.fftSize = FFT_SIZE;
-  analyser.minDecibels = -115;
-  analyser.maxDecibels = -20;
+  analyser.minDecibels = -130;
+  analyser.maxDecibels = -12;
   analyser.smoothingTimeConstant = 0;
   return analyser;
 }
@@ -185,7 +194,19 @@ async function connectWav() {
     throw new Error(`WAV could not be loaded: ${response.status}`);
   }
 
-  const wavBuffer = await audioContext.decodeAudioData(await response.arrayBuffer());
+  setStatus("Reading WAV...");
+  const wavArrayBuffer = await withTimeout(
+    response.arrayBuffer(),
+    DECODE_TIMEOUT_MS,
+    `WAV file was found, but reading it took too long.`
+  );
+
+  setStatus("Decoding WAV...");
+  const wavBuffer = await withTimeout(
+    audioContext.decodeAudioData(wavArrayBuffer),
+    DECODE_TIMEOUT_MS,
+    `WAV file was found, but the browser could not decode it.`
+  );
   wavSource = audioContext.createBufferSource();
   wavSource.buffer = wavBuffer;
   wavSource.loop = true;
@@ -205,6 +226,10 @@ function withTimeout(promise, timeoutMs, message) {
   });
 }
 
+function setStatus(message) {
+  statusEl.textContent = message;
+}
+
 function drawFrame(now) {
   animationId = requestAnimationFrame(drawFrame);
 
@@ -215,8 +240,39 @@ function drawFrame(now) {
   lastDraw = now;
   mixAnalyser.getByteFrequencyData(mixFrequencyData);
   wavAnalyser.getByteFrequencyData(wavFrequencyData);
+  updateSignalStatus();
   drawSpectrogram(mixCtx, mixCanvas, mixFrequencyData, MIX_RANGE, MIX_TIME_ZOOM);
   drawSpectrogram(wavCtx, wavCanvas, wavFrequencyData, WAV_RANGE, WAV_TIME_ZOOM);
+}
+
+function updateSignalStatus() {
+  const mixPeak = peakInRange(mixFrequencyData, MIX_RANGE);
+  const wavPeak = peakInRange(wavFrequencyData, WAV_RANGE);
+
+  if (mixPeak > 10 || wavPeak > 10) {
+    lowSignalFrames = 0;
+    statusEl.hidden = true;
+    return;
+  }
+
+  lowSignalFrames += 1;
+  if (lowSignalFrames > 90) {
+    statusEl.hidden = false;
+    statusEl.textContent = "No analyser signal in the selected bands.";
+  }
+}
+
+function peakInRange(data, range) {
+  const nyquist = audioContext.sampleRate / 2;
+  const minBin = Math.max(0, Math.floor((range.minHz / nyquist) * data.length));
+  const maxBin = Math.min(data.length - 1, Math.ceil((range.maxHz / nyquist) * data.length));
+  let peak = 0;
+
+  for (let bin = minBin; bin <= maxBin; bin += 1) {
+    if (data[bin] > peak) peak = data[bin];
+  }
+
+  return peak;
 }
 
 function drawSpectrogram(ctx, canvas, data, range, timeZoom) {
@@ -239,10 +295,10 @@ function drawSpectrogram(ctx, canvas, data, range, timeZoom) {
 }
 
 function colorForLevel(value) {
-  const x = value / 255;
-  const r = Math.round(4 + 248 * smoothstep(0.48, 1, x));
-  const g = Math.round(8 + 215 * smoothstep(0.14, 0.9, x));
-  const b = Math.round(16 + 235 * smoothstep(0.02, 0.58, x) - 120 * smoothstep(0.74, 1, x));
+  const x = Math.pow(value / 255, 0.72);
+  const r = Math.round(8 + 244 * smoothstep(0.42, 1, x));
+  const g = Math.round(12 + 214 * smoothstep(0.08, 0.9, x));
+  const b = Math.round(20 + 230 * smoothstep(0, 0.56, x) - 115 * smoothstep(0.74, 1, x));
   return `rgb(${r}, ${g}, ${Math.max(0, b)})`;
 }
 
