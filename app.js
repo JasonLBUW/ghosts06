@@ -9,6 +9,8 @@ const FFT_SIZE = 32768;
 const FRAME_INTERVAL_MS = 33;
 const LOAD_TIMEOUT_MS = 15000;
 const DECODE_TIMEOUT_MS = 30000;
+const MIN_DECIBELS = -160;
+const MAX_DECIBELS = 0;
 
 const mixCanvas = document.querySelector("#mixSpectrogram");
 const wavCanvas = document.querySelector("#wavSpectrogram");
@@ -16,6 +18,8 @@ const startButton = document.querySelector("#startButton");
 const statusEl = document.querySelector("#status");
 const mixCtx = mixCanvas.getContext("2d", { alpha: false });
 const wavCtx = wavCanvas.getContext("2d", { alpha: false });
+mixCtx.imageSmoothingEnabled = false;
+wavCtx.imageSmoothingEnabled = false;
 
 let audioContext = null;
 let streamAudio = null;
@@ -75,8 +79,9 @@ async function start() {
   setStatus("Starting stream...");
   await connectStream();
 
-  mixFrequencyData = new Uint8Array(mixAnalyser.frequencyBinCount);
-  wavFrequencyData = new Uint8Array(wavAnalyser.frequencyBinCount);
+  resizeCanvases();
+  mixFrequencyData = new Float32Array(mixAnalyser.frequencyBinCount);
+  wavFrequencyData = new Float32Array(wavAnalyser.frequencyBinCount);
   clearCanvas(mixCtx, mixCanvas);
   clearCanvas(wavCtx, wavCanvas);
   setStatus("Drawing spectrogram...");
@@ -162,8 +167,8 @@ function createGraph() {
 function createAnalyser() {
   const analyser = audioContext.createAnalyser();
   analyser.fftSize = FFT_SIZE;
-  analyser.minDecibels = -130;
-  analyser.maxDecibels = -12;
+  analyser.minDecibels = MIN_DECIBELS;
+  analyser.maxDecibels = MAX_DECIBELS;
   analyser.smoothingTimeConstant = 0;
   return analyser;
 }
@@ -238,8 +243,8 @@ function drawFrame(now) {
   }
 
   lastDraw = now;
-  mixAnalyser.getByteFrequencyData(mixFrequencyData);
-  wavAnalyser.getByteFrequencyData(wavFrequencyData);
+  mixAnalyser.getFloatFrequencyData(mixFrequencyData);
+  wavAnalyser.getFloatFrequencyData(wavFrequencyData);
   updateSignalStatus();
   drawSpectrogram(mixCtx, mixCanvas, mixFrequencyData, MIX_RANGE, MIX_TIME_ZOOM);
   drawSpectrogram(wavCtx, wavCanvas, wavFrequencyData, WAV_RANGE, WAV_TIME_ZOOM);
@@ -249,7 +254,7 @@ function updateSignalStatus() {
   const mixPeak = peakInRange(mixFrequencyData, MIX_RANGE);
   const wavPeak = peakInRange(wavFrequencyData, WAV_RANGE);
 
-  if (mixPeak > 10 || wavPeak > 10) {
+  if (mixPeak > MIN_DECIBELS + 12 || wavPeak > MIN_DECIBELS + 12) {
     lowSignalFrames = 0;
     statusEl.hidden = true;
     return;
@@ -266,7 +271,7 @@ function peakInRange(data, range) {
   const nyquist = audioContext.sampleRate / 2;
   const minBin = Math.max(0, Math.floor((range.minHz / nyquist) * data.length));
   const maxBin = Math.min(data.length - 1, Math.ceil((range.maxHz / nyquist) * data.length));
-  let peak = 0;
+  let peak = -Infinity;
 
   for (let bin = minBin; bin <= maxBin; bin += 1) {
     if (data[bin] > peak) peak = data[bin];
@@ -281,42 +286,45 @@ function drawSpectrogram(ctx, canvas, data, range, timeZoom) {
   const nyquist = audioContext.sampleRate / 2;
   const minBin = Math.max(0, Math.floor((range.minHz / nyquist) * data.length));
   const maxBin = Math.min(data.length - 1, Math.ceil((range.maxHz / nyquist) * data.length));
-  const binSpan = Math.max(1, maxBin - minBin);
   const columnWidth = Math.max(1, Math.round(timeZoom * (window.devicePixelRatio || 1)));
 
   ctx.drawImage(canvas, columnWidth, 0, width - columnWidth, height, 0, 0, width - columnWidth, height);
 
   for (let y = 0; y < height; y += 1) {
-    const offset = Math.floor(((height - 1 - y) / (height - 1)) * binSpan);
-    const bin = Math.min(maxBin, minBin + offset);
+    const bin = Math.min(maxBin, maxBin - y);
     ctx.fillStyle = colorForLevel(data[bin]);
     ctx.fillRect(width - columnWidth, y, columnWidth, 1);
   }
 }
 
-function colorForLevel(value) {
-  const x = Math.pow(value / 255, 0.72);
-  const r = Math.round(8 + 244 * smoothstep(0.42, 1, x));
-  const g = Math.round(12 + 214 * smoothstep(0.08, 0.9, x));
-  const b = Math.round(20 + 230 * smoothstep(0, 0.56, x) - 115 * smoothstep(0.74, 1, x));
-  return `rgb(${r}, ${g}, ${Math.max(0, b)})`;
-}
-
-function smoothstep(edge0, edge1, x) {
-  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
-  return t * t * (3 - 2 * t);
+function colorForLevel(decibels) {
+  const normalized = Math.min(1, Math.max(0, (decibels - MIN_DECIBELS) / (MAX_DECIBELS - MIN_DECIBELS)));
+  const value = Math.round(normalized * 255);
+  return `rgb(${value}, ${value}, ${value})`;
 }
 
 function resizeCanvases() {
-  resizeCanvas(mixCanvas);
-  resizeCanvas(wavCanvas);
+  resizeCanvas(mixCanvas, MIX_RANGE);
+  resizeCanvas(wavCanvas, WAV_RANGE);
 }
 
-function resizeCanvas(canvas) {
+function resizeCanvas(canvas, range) {
   const ratio = window.devicePixelRatio || 1;
   const rect = canvas.getBoundingClientRect();
+  const nativeBinHeight = audioContext ? binCountForRange(range) : Math.round(rect.height * ratio);
   canvas.width = Math.max(1, Math.round(rect.width * ratio));
-  canvas.height = Math.max(1, Math.round(rect.height * ratio));
+  canvas.height = Math.max(1, nativeBinHeight);
+
+  const ctx = canvas.getContext("2d", { alpha: false });
+  ctx.imageSmoothingEnabled = false;
+}
+
+function binCountForRange(range) {
+  const nyquist = audioContext.sampleRate / 2;
+  const frequencyBinCount = FFT_SIZE / 2;
+  const minBin = Math.max(0, Math.floor((range.minHz / nyquist) * frequencyBinCount));
+  const maxBin = Math.min(frequencyBinCount - 1, Math.ceil((range.maxHz / nyquist) * frequencyBinCount));
+  return maxBin - minBin + 1;
 }
 
 function paintIdle() {

@@ -11,6 +11,8 @@ If audio is playing but the analyzers receive silence or there is no energy in t
 
 During startup, the button area shows which step is running: loading, reading, decoding the WAV, or starting the stream.
 
+The spectrogram uses float FFT magnitudes, one vertical pixel per FFT bin for each selected range, no frequency-bin averaging, disabled canvas smoothing, and pixelated CSS scaling.
+
 ## WAV file
 
 The WAV URL is set near the top of `app.js`:
